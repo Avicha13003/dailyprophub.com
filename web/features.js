@@ -234,7 +234,7 @@ function openBuilder() {
 }
 
 /* ---------- alerts (OneSignal web push) ---------- */
-const ONESIGNAL_APP_ID = '';               // set once the OneSignal app exists
+const ONESIGNAL_APP_ID = '6c05839a-a625-476a-aee3-269c48a67628';               // set once the OneSignal app exists
 S.alerts = store.get('alerts', []);        // sports the user wants alerts for
 let osReady = null;
 function loadOneSignal() {
