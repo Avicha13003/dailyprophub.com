@@ -1,7 +1,9 @@
 /* DailyPropHub web app service worker: the app shell works offline; feeds are always fetched fresh, with the last copy as a fallback. */
-const SHELL = 'dph-shell-v1';
+// OneSignal push runs inside this same worker (one service worker per scope); never let it break the app shell
+try { importScripts('https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js'); } catch (e) { /* offline or blocked */ }
+const SHELL = 'dph-shell-v2';
 const FEEDS = 'dph-feeds-v1';
-const SHELL_FILES = ['./', 'index.html', 'app.css?v=1', 'app.js?v=1', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
+const SHELL_FILES = ['./', 'index.html', 'app.css?v=2', 'app.js?v=2', 'features.js?v=2', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));

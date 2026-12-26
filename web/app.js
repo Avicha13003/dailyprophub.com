@@ -88,7 +88,7 @@ async function refresh(force) {
   S.loading = true; S.error = null; render();
   try {
     await loadIndex();
-    const want = force ? Object.keys(S.feeds).concat(S.sport) : [S.sport];
+    const want = (force ? Object.keys(S.feeds).concat(S.sport) : [S.sport]).concat((S.slip || []).map(l => l.sport));
     await Promise.all([...new Set(want)].map(loadSport));
   } catch (e) { S.error = 'Couldn\'t load picks. Check your connection and pull to refresh.'; }
   S.loading = false; render(); pollLive();
@@ -253,7 +253,7 @@ const empty = t => `<div class="empty">${esc(t)}</div>`;
 const trackKey = p => p.market + '|' + (String(p.side).toUpperCase() === 'UNDER' ? 'UNDER' : 'OVER');
 const propLabel = p => p.market === 'Anytime TD' || p.market_key === 'anytime_td' ? 'Anytime TD' : `${p.market} ${sideShort(p.side)} ${ln(p.line)}`;
 
-function propRow(p, rank) {
+function propRow(p, rank, sport = S.sport) {
   const live = liveLine(liveNow(), p.player, p.team, p.market, p.side, p.line);
   const track = ((S.feeds[S.sport] || {}).track || {})[trackKey(p)];
   const chips = live && live.result !== 'PENDING' ? liveChip(live, p.line)
@@ -266,7 +266,8 @@ function propRow(p, rank) {
       <div class="sub">${esc([p.team, p.opp && 'vs ' + p.opp, startTime(p.start)].filter(Boolean).join(' · '))}</div>
       <div style="margin-top:4px"><span class="mkt">${esc(propLabel(p))}</span><span class="odds">${odds(p.odds)}</span></div>
       ${chips}${S.sport === 'NBA' ? foulBadge(p.player, p.side) : ''}</div>
-    <div class="prob"><b class="${(p.prob || 0) >= 0.55 ? 'good' : ''}">${pct(p.prob)}</b><small>model</small>${edgeChip(p.edge)}${inj}</div>
+    <div class="prob"><b class="${(p.prob || 0) >= 0.55 ? 'good' : ''}">${pct(p.prob)}</b><small>model</small>${edgeChip(p.edge)}${inj}
+      <button class="addbtn ${inSlip(p.id) ? 'on' : ''}" data-slip="${esc(p.id)}" data-ssport="${sport}" aria-label="${inSlip(p.id) ? 'Remove from parlay' : 'Add to parlay'}">${inSlip(p.id) ? '✓' : '+'}</button></div>
   </div></div>`;
 }
 
@@ -294,6 +295,7 @@ function picksScreen(sl) {
     lists = Object.entries(g).map(([m, ps]) => [m, ps.sort((a, b) => (b.prob || 0) - (a.prob || 0)).slice(0, 10)]).sort((a, b) => mktOrder(a[0]) - mktOrder(b[0]));
   }
   let h = `<div class="seg"><button data-side="OVER" class="${side === 'OVER' ? 'on' : ''}">${side === 'OVER' ? '✓ ' : ''}Top Overs</button><button data-side="UNDER" class="${side === 'UNDER' ? 'on' : ''}">${side === 'UNDER' ? '✓ ' : ''}Top Unders</button></div>`;
+  if (S.saved.length) h += sect('🎟 My parlays', 'Saved from your slip · tracked live while the app is open') + S.saved.map(savedCard).join('');
   const st = (sl.slate_top10 || []).map(i => byId[i]).filter(Boolean);
   if (st.length) h += sect('🌙 Full slate · Top 10', "Most likely props across all of tonight's games · nothing juicier than -200 · locked when the first game tips") + st.map((p, i) => propRow(p, i + 1)).join('');
   const ed = bestEdges(sl.props || []);
@@ -374,7 +376,7 @@ function ladderCard(l) {
 }
 function parlaysScreen(sl) {
   const snap = liveNow(), byId = {}; (sl.props || []).forEach(p => byId[p.id] = p);
-  let h = '';
+  let h = `<div class="card tap" data-act="openbuilder"><div class="row"><div class="grow"><b style="font-size:16px">🛠 Build my parlay</b><div class="small muted">Pick any teams or games, NBA and NFL together. We fill in 3-4 legs.</div></div><span class="muted" style="font-size:22px">›</span></div></div>`;
   if ((sl.ladders || []).length) h += sect('🪜 Ladder plays', 'One player, three Over lines on the same stat, staked 1u / 0.75u / 0.25u as the line climbs') + sl.ladders.map(ladderCard).join('') + sect('Parlays');
   if (!(sl.parlays || []).length) h += empty(S.slot !== 'All' ? `No parlays with every leg in the ${S.slot.toLowerCase()} window. Pick another time above.` : 'Parlays are built 60 minutes before the first game.');
   (sl.parlays || []).forEach(pl => {
@@ -544,16 +546,19 @@ function installHint() {
 }
 
 /* ---------- sheets ---------- */
-function findProp(id) {
-  for (const s of [S.sport].concat(SPORTS)) { const sl = currentSlate(s); const p = sl && (sl.props || []).find(x => x.id === id); if (p) return [p, sl]; }
-  return [null, null];
+function findProp(id, sport) {
+  for (const s of [sport || S.sport].concat(SPORTS)) {
+    for (const sl of ((S.feeds[s] || {}).slates || [])) { const p = (sl.props || []).find(x => x.id === id); if (p) return [p, sl, s]; }
+  }
+  return [null, null, null];
 }
-function propSheet(id, selId) {
-  const [p0, sl] = findProp(id); if (!p0) return '';
+function propSheet(id, selId, sport) {
+  const [p0, sl, sp] = findProp(id, sport); if (!p0) return '';
+  const snap = S.live[sp + '|' + sl.date];
   const day = (sl.props || []).filter(x => x.player === p0.player).sort((a, b) => mktOrder(a.market) - mktOrder(b.market) || (a.line || 0) - (b.line || 0));
   const p = day.find(x => x.id === selId) || p0;
-  const live = liveLine(liveNow(), p.player, p.team, p.market, p.side, p.line);
-  const track = ((S.feeds[S.sport] || {}).track || {})[trackKey(p)];
+  const live = liveLine(snap, p.player, p.team, p.market, p.side, p.line);
+  const track = ((S.feeds[sp] || {}).track || {})[trackKey(p)];
   const bio = [p.height, p.weight, p.role && (p.starts ? `${p.role} (${p.starts})` : p.role)].filter(Boolean);
   const full = p.market_key === 'anytime_td' ? 'Anytime TD' : `${p.market} ${sideLong(p.side)} ${ln(p.line)}`;
   let h = `<button class="close" data-act="close" aria-label="Close">✕</button><div class="row" style="clear:none">${avatar(p.headshot, p.player, 'lg')}<div class="grow">
@@ -561,11 +566,12 @@ function propSheet(id, selId) {
     ${bio.length ? `<div class="sub">${esc(bio.join(' · '))}</div>` : ''}</div></div>
     <div class="row" style="margin-top:10px;gap:8px"><b style="font-size:18px">${esc(p.market_key === 'anytime_td' ? 'Anytime TD' : p.market + ' ' + ln(p.line))}</b>
     ${pill(sideLong(p.side), String(p.side).toUpperCase() === 'UNDER' ? 'var(--under)' : 'var(--over)')}<span class="muted small">${odds(p.odds)}</span></div>
-    ${live && live.result !== 'PENDING' ? liveChip(live, p.line) : ''}${S.sport === 'NBA' ? foulBadge(p.player, p.side) : ''}`;
+    ${live && live.result !== 'PENDING' ? liveChip(live, p.line) : ''}${sp === 'NBA' ? foulBadgeFor(snap, p.player, p.side) : ''}
+    <div style="margin-top:10px"><button class="btn2 ${inSlip(p.id) ? 'on' : ''}" data-slip="${esc(p.id)}" data-ssport="${sp}">${inSlip(p.id) ? '✓ In parlay' : '+ Add to parlay'}</button></div>`;
   if (day.length > 1) {
     h += `<h3>All of ${esc(p.player.split(' ')[0])}'s props today (${day.length})</h3><div class="small muted">Tap one to see its details below</div><div class="card">` +
-      day.map(q => { const lv = liveLine(liveNow(), q.player, q.team, q.market, q.side, q.line);
-        return `<div class="dayrow ${q.id === p.id ? 'on' : ''}" data-sel="${esc(q.id)}" data-of="${esc(id)}"><div class="grow"><div class="t" style="font-size:14px;font-weight:600">${esc(propLabel(q))}</div>
+      day.map(q => { const lv = liveLine(snap, q.player, q.team, q.market, q.side, q.line);
+        return `<div class="dayrow ${q.id === p.id ? 'on' : ''}" data-sel="${esc(q.id)}" data-of="${esc(id)}" data-psport="${sp}"><div class="grow"><div class="t" style="font-size:14px;font-weight:600">${esc(propLabel(q))}</div>
         <div class="sub" style="font-size:11px">${esc([odds(q.odds), (q.hit || {}).L10 != null && 'L10 ' + pct(q.hit.L10), lv && lv.result !== 'PENDING' && ((lv.state === 'post' ? 'final ' : 'now ') + Math.round(lv.value))].filter(Boolean).join(' · '))}</div></div>
         ${edgeChip(q.edge)}<b style="font-size:16px;width:46px;text-align:right" class="${(q.prob || 0) >= 0.55 ? 'good' : ''}">${pct(q.prob)}</b></div>`; }).join('') + '</div>';
   }
@@ -638,7 +644,7 @@ function render(liveOnly) {
   const app = $('#app');
   if (!S.consent) { app.innerHTML = consentView(); bindConsent(); return; }
   if (!$('#main')) {
-    app.innerHTML = `<div class="top" id="top"></div><main id="main"></main><nav class="tabs"><div class="in" id="tabs"></div></nav><div id="sheet"></div>`;
+    app.innerHTML = `<div class="top" id="top"></div><main id="main"></main><nav class="tabs"><div id="slipbar"></div><div class="in" id="tabs"></div></nav><div id="sheet"></div>`;
   }
   const feed = S.feeds[S.sport], full = currentSlate();
   // header
@@ -658,11 +664,12 @@ function render(liveOnly) {
   }
   const headerKey = [S.sport, S.tab, S.slot, S.slateIdx[S.sport], S.loading, Object.keys(sums).join(), feed && feed.generated_at, S.installHidden].join('|');
   if (!liveOnly || headerKey !== lastHeaderKey) {
-    $('#top').innerHTML = `<div class="bar"><img src="icons/icon-192.png" alt=""><h1>DailyPropHub</h1><button class="iconbtn ${S.loading ? 'spin' : ''}" data-act="refresh" aria-label="Refresh">↻</button></div>
+    $('#top').innerHTML = `<div class="bar"><img src="icons/icon-192.png" alt=""><h1>DailyPropHub</h1><button class="iconbtn" data-act="alerts" aria-label="Alerts">🔔</button><button class="iconbtn ${S.loading ? 'spin' : ''}" data-act="refresh" aria-label="Refresh">↻</button></div>
       <div class="chips">${sportChips}</div>${extra}${installHint()}${feed && S.tab !== 'results' ? gameDayNotice(feed, full && full.date) : ''}`;
     $('#tabs').innerHTML = TABS.map(([k, l, ic]) => `<button class="${S.tab === k ? 'on' : ''}" data-tab="${k}"><span class="ic">${ic}</span>${l}</button>`).join('');
     lastHeaderKey = headerKey;
   }
+  $('#slipbar').innerHTML = slipBar();
   // body
   let body;
   if (!feed && S.error) body = empty(S.error);
@@ -680,39 +687,63 @@ function render(liveOnly) {
   const q = $('#q'); if (q) q.oninput = () => { S.q = q.value; $('#plist').innerHTML = propList(byTime(currentSlate(), S.slot)); };
   renderSheet();
 }
-function renderSheet() {
+function renderSheet(keep) {
   const el = $('#sheet'); if (!el) return;
   if (!S.sheet) { el.innerHTML = ''; document.body.style.overflow = ''; return; }
-  const inner = S.sheet.type === 'prop' ? propSheet(S.sheet.id, S.sheet.sel) : gameSheet(S.sheet.id);
+  const t = S.sheet.type;
+  const inner = t === 'prop' ? propSheet(S.sheet.id, S.sheet.sel, S.sheet.sport) : t === 'game' ? gameSheet(S.sheet.id) : t === 'slip' ? slipSheet()
+    : t === 'builder' ? builderSheet() : t === 'alerts' ? alertsSheet() : '';
   if (!inner) { S.sheet = null; el.innerHTML = ''; return; }
   const prev = $('.sheet'), top = prev ? prev.scrollTop : 0;
   el.innerHTML = `<div class="scrim" data-act="scrim"><div class="sheet" role="dialog"><div class="grab"></div>${inner}</div></div>`;
-  if (prev && S.sheet.keep) $('.sheet').scrollTop = top;
+  if (prev && (S.sheet.keep || keep)) $('.sheet').scrollTop = top;
   document.body.style.overflow = 'hidden';
 }
 function bindConsent() {
   const a = $('#c-age'), t = $('#c-terms'), go = $('#c-go');
   const upd = () => { go.disabled = !(a.checked && t.checked); };
   a.onchange = upd; t.onchange = upd;
-  go.onclick = () => { store.set('consent', CONSENT_VERSION); store.set('consent_at', Date.now()); S.consent = true; render(); refresh(); };
+  go.onclick = () => { store.set('consent', CONSENT_VERSION); store.set('consent_at', Date.now()); S.consent = true; track('consent_accept'); render(); refresh(); trackOpen(); };
 }
 function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); }
 
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act],[data-sport],[data-tab],[data-slot],[data-slate],[data-side],[data-market],[data-pside],[data-sort],[data-prop],[data-game],[data-sel],[data-rdate],[data-rkind],[data-rmarket],[data-rside],[data-rshow],[data-rsort],[data-ropen],[data-rrec],[data-rper]');
+  const el = e.target.closest('[data-slip],[data-swap],[data-usebuilt],[data-bn],[data-bstyle],[data-bsides],[data-bmode],[data-bopt],[data-alsport],[data-rmparlay],[data-shareparlay],[data-act],[data-sport],[data-tab],[data-slot],[data-slate],[data-side],[data-market],[data-pside],[data-sort],[data-prop],[data-game],[data-sel],[data-rdate],[data-rkind],[data-rmarket],[data-rside],[data-rshow],[data-rsort],[data-ropen],[data-rrec],[data-rper]');
   if (!el) return;
   const d = el.dataset;
   if (d.act === 'scrim') { if (e.target === el) { S.sheet = null; renderSheet(); } return; }
   if (d.act === 'close') { S.sheet = null; renderSheet(); return; }
-  if (d.act === 'refresh') { refresh(true); return; }
-  if (d.act === 'hideinstall') { S.installHidden = true; store.set('install_hidden', Date.now() + 14 * 864e5); render(); return; }
-  if (d.sel) { S.sheet = { type: 'prop', id: d.of, sel: d.sel, keep: true }; renderSheet(); return; }
-  if (d.prop) { S.sheet = { type: 'prop', id: d.prop }; renderSheet(); return; }
-  if (d.game) { S.sheet = { type: 'game', id: d.game }; renderSheet(); return; }
-  if (d.sport) { if (S.sport !== d.sport) { S.sport = d.sport; store.set('sport', S.sport); window.scrollTo(0, 0); render(); if (!S.feeds[S.sport]) loadSport(S.sport).then(() => { render(); pollLive(); }).catch(() => { S.error = 'Couldn\'t load ' + S.sport + '.'; render(); }); else pollLive(); } return; }
-  if (d.tab) { S.tab = d.tab; window.scrollTo(0, 0); render(); return; }
-  if (d.slot) { S.slot = d.slot; store.set('slot', S.slot); render(); return; }
+  if (d.act === 'refresh') { refresh(true); track('refresh'); return; }
+  if (d.slip) { toggleSlip(d.slip, d.ssport || S.sport); render(true); renderSheet(true); return; }
+  if (d.act === 'openslip') { S.sheet = { type: 'slip' }; track('slip_open', { legs: S.slip.length }); renderSheet(); return; }
+  if (d.act === 'saveslip') { saveSlipAsParlay(); S.sheet = null; S.tab = 'picks'; render(); toast('Saved to My parlays on Picks — tracking it live'); window.scrollTo(0, 0); return; }
+  if (d.act === 'clearslip') { S.slip = []; saveSlip(); render(true); renderSheet(true); return; }
+  if (d.act === 'shareslip') { const legs = slipLegs(), dd = legs.filter(l => l.prop.odds != null).reduce((a, l) => a * dec(l.prop.odds), 1);
+    shareText(`My ${legs.length}-leg parlay`, legs.map(l => `• ${l.prop.player} — ${legText(l.prop.market, l.prop.side, l.prop.line)} (${odds(l.prop.odds)})`), `${odds(american(dd))} · model ${pct(legs.reduce((a, l) => a * (l.prop.prob || 0), 1))} to hit`); track('share', { what: 'slip' }); return; }
+  if (d.shareparlay) { const p = S.saved.find(x => x.id === d.shareparlay); if (p) { const s = pstatus(p); shareText(ptitle(p), p.legs.map(l => `• ${l.player} — ${legText(l.market, l.side, l.line)} (${odds(l.odds)})`), `${odds(p.odds)} · ${s.hit} of ${s.total} hit`); track('share', { what: 'saved' }); } return; }
+  if (d.rmparlay) { if (el.dataset.confirm) { S.saved = S.saved.filter(x => x.id !== d.rmparlay); store.set('saved', S.saved); render(); } else { el.dataset.confirm = '1'; el.textContent = 'Tap again to remove'; el.style.color = 'var(--red)'; } return; }
+  if (d.act === 'openbuilder') { openBuilder(); return; }
+  const b = S.b;
+  if (d.bn) { b.n = +d.bn; b.kept = []; b.excluded = []; renderSheet(true); return; }
+  if (d.bstyle) { b.style = d.bstyle; b.kept = []; b.excluded = []; renderSheet(true); return; }
+  if (d.bsides) { b.sides = d.bsides; b.kept = []; b.excluded = []; renderSheet(true); return; }
+  if (d.bmode) { if (b.mode !== d.bmode) { b.mode = d.bmode; b.chosen = []; b.kept = []; b.excluded = []; } renderSheet(true); return; }
+  if (d.bopt) { e.preventDefault(); const i = b.chosen.indexOf(d.bopt); if (i >= 0) b.chosen.splice(i, 1); else b.chosen.push(d.bopt); b.kept = []; b.excluded = []; renderSheet(true);
+    if (b.chosen.length) { const { built } = bState(); if (built.length) track('builder_build', { legs: b.n, style: b.style, sides: b.sides, mode: b.mode, picks: b.chosen.length }); } return; }
+  if (d.swap) { const { built } = bState(); b.excluded.push(d.swap); b.kept = built.map(bKey).filter(k => k !== d.swap); track('builder_swap'); renderSheet(true); return; }
+  if (d.usebuilt) { S.slip = d.usebuilt.split(',').map(k => { const i = k.indexOf('|'); return { sport: k.slice(0, i), id: k.slice(i + 1) }; }); saveSlip(); track('builder_use', { legs: S.slip.length });
+    S.sheet = { type: 'slip' }; render(true); renderSheet(); toast('Added to your parlay slip. Save it there to track it live.'); return; }
+  if (d.act === 'alerts') { S.sheet = { type: 'alerts' }; track('alerts_open'); renderSheet(); return; }
+  if (d.alsport) { e.preventDefault(); const i = S.alerts.indexOf(d.alsport); if (i >= 0) S.alerts.splice(i, 1); else S.alerts.push(d.alsport); renderSheet(true); return; }
+  if (d.act === 'alertson') { enableAlerts(); return; }
+  if (d.act === 'hideinstall') { track('install_banner_dismiss'); S.installHidden = true; store.set('install_hidden', Date.now() + 14 * 864e5); render(); return; }
+  if (d.sel) { S.sheet = { type: 'prop', id: d.of, sel: d.sel, sport: d.psport, keep: true }; renderSheet(); return; }
+  if (d.prop) { S.sheet = { type: 'prop', id: d.prop, sport: d.psport || S.sport }; track('prop_open', { sport: d.psport || S.sport, tab: S.tab }); renderSheet(); return; }
+  if (d.game) { S.sheet = { type: 'game', id: d.game }; track('game_open', { sport: S.sport }); renderSheet(); return; }
+  if (d.sport) { if (S.sport !== d.sport) { S.sport = d.sport; store.set('sport', S.sport); track('sport_select', { sport: S.sport }); window.scrollTo(0, 0); render(); if (!S.feeds[S.sport]) loadSport(S.sport).then(() => { render(); pollLive(); }).catch(() => { S.error = 'Couldn\'t load ' + S.sport + '.'; render(); }); else pollLive(); } return; }
+  if (d.tab) { S.tab = d.tab; track('tab_view', { tab: S.tab, sport: S.sport }); window.scrollTo(0, 0); render(); return; }
+  if (d.slot) { S.slot = d.slot; store.set('slot', S.slot); track('time_filter', { slot: S.slot }); render(); return; }
   if (d.slate != null) { S.slateIdx[S.sport] = +d.slate; render(); pollLive(); return; }
   if (d.side) { S.side = d.side; render(); return; }
   if (d.market != null) { S.market = d.market; render(); return; }
@@ -732,7 +763,3 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.sheet) { S.sheet = null; renderSheet(); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.consent && S.index && Date.now() - (S.lastRefresh || 0) > 5 * 60000) { S.lastRefresh = Date.now(); refresh(true); } });
 
-/* ---------- start ---------- */
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-render();
-if (S.consent) { S.lastRefresh = Date.now(); refresh(); }
